@@ -45,35 +45,35 @@ static void build_ui() {
 
   label = lv_label_create(lv_screen_active());
   lv_label_set_text(label, "BOOT pressed: 0");
-  lv_obj_align(label, LV_ALIGN_TOP_MID, 0, 8);
+  lv_obj_align(label, LV_ALIGN_TOP_MID, 0, 4);
 
   lv_obj_t *btn = lv_button_create(lv_screen_active());
-  lv_obj_set_size(btn, 140, 44);
-  lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, 44);
+  lv_obj_set_size(btn, 100, 34);
+  lv_obj_align(btn, LV_ALIGN_TOP_LEFT, 10, 34);
   lv_obj_t *btnLabel = lv_label_create(btn);
   lv_label_set_text(btnLabel, "Button");
   lv_obj_center(btnLabel);
 
   slider = lv_slider_create(lv_screen_active());
-  lv_obj_set_width(slider, 180);
+  lv_obj_set_width(slider, 150);
   lv_slider_set_range(slider, 0, 100);
-  lv_obj_align(slider, LV_ALIGN_TOP_MID, 0, 104);
+  lv_obj_align(slider, LV_ALIGN_TOP_RIGHT, -12, 44);
 
   sw = lv_switch_create(lv_screen_active());
-  lv_obj_align(sw, LV_ALIGN_TOP_MID, -70, 140);
+  lv_obj_align(sw, LV_ALIGN_TOP_LEFT, 12, 78);
 
   bar = lv_bar_create(lv_screen_active());
-  lv_obj_set_size(bar, 120, 14);
-  lv_obj_align(bar, LV_ALIGN_TOP_MID, 20, 146);
+  lv_obj_set_size(bar, 150, 14);
+  lv_obj_align(bar, LV_ALIGN_TOP_RIGHT, -12, 82);
 
   chart = lv_chart_create(lv_screen_active());
-  lv_obj_set_size(chart, 210, 90);
-  lv_obj_align(chart, LV_ALIGN_BOTTOM_MID, 0, -10);
+  lv_obj_set_size(chart, 300, 118);
+  lv_obj_align(chart, LV_ALIGN_BOTTOM_MID, 0, -6);
   lv_chart_set_type(chart, LV_CHART_TYPE_LINE);
   lv_chart_set_range(chart, LV_CHART_AXIS_PRIMARY_Y, 0, 100);
-  lv_chart_set_point_count(chart, 20);
+  lv_chart_set_point_count(chart, 24);
   ser = lv_chart_add_series(chart, lv_palette_main(LV_PALETTE_CYAN), LV_CHART_AXIS_PRIMARY_Y);
-  for (int i = 0; i < 20; i++) lv_chart_set_next_value(chart, ser, (int32_t)random(0, 100));
+  for (int i = 0; i < 24; i++) lv_chart_set_next_value(chart, ser, (int32_t)random(0, 100));
 
   lv_timer_create(chart_timer, 400, nullptr);
 }
@@ -81,7 +81,7 @@ static void build_ui() {
 void setup() {
   Serial.begin(115200);
   delay(300);
-  ext.display.begin();
+  ext.display.begin(1);            // landscape 320x240
 
   lv_init();
   lv_tick_set_cb([]() -> uint32_t { return millis(); });
