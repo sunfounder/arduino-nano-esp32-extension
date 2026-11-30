@@ -6,8 +6,16 @@ Default configuration: **portrait 240x320 display**, **VGA 640x480 YUV422 camera
 
 ## Install
 
-1. Install the dependencies from Library Manager: **Adafruit GFX Library**, **Adafruit ST7735 and ST7789 Library**, **esp_new_jpeg**
-2. Install this library: Arduino IDE -> Sketch -> Include Library -> Add .ZIP Library, or copy `SunFounder_NanoESP32_Extension` into your `libraries` folder
+**Arduino Library Manager (recommended)**
+
+1. Open Arduino IDE -> Sketch -> Include Library -> Manage Libraries
+2. Search for **SunFounder Nano ESP32 Extension** and click Install
+3. When prompted, install the dependencies: **Adafruit GFX Library**, **Adafruit ST7735 and ST7789 Library**, **esp_new_jpeg**
+
+**Manual**
+
+1. Download the repository as a ZIP
+2. Arduino IDE -> Sketch -> Include Library -> Add .ZIP Library
 
 Board: **Arduino Nano ESP32**, `Pin Numbering = By Arduino pin` (default).
 
@@ -54,6 +62,7 @@ void setup() {
 | `05_AllInOne` | Preview + BOOT button captures a JPEG to `/sdcard/photo.jpg` |
 | `06_CameraWebStream` | WiFi MJPEG web stream (set your SSID/password) |
 | `07_SelfTest` | Self test: press BOOT to cycle display / camera / SD / photo pages |
+| `08_LVGL` | LVGL 9 demo: label updated by the BOOT key (requires the lvgl library) |
 
 ## Pinout (calibrated)
 
@@ -73,6 +82,17 @@ void setup() {
 | UXGA 1600x1200 | Not supported by the driver (init fails, `err=-1` on core 2.0.18, `0x106` on 3.3.10) |
 
 Lower resolutions are windowed crops of the sensor, so VGA and SXGA show almost the same field of view - the difference is detail.
+
+## LVGL
+
+The library does not bundle LVGL, but it is easy to add:
+
+1. Install **lvgl** (9.x) from Library Manager
+2. Copy `lv_conf_template.h` from the lvgl library to `lvgl/lv_conf.h`, set the first `#if 0` to `#if 1`, and keep `LV_COLOR_DEPTH 16`
+3. In your sketch: allocate a draw buffer in PSRAM, create a display with `lv_display_create()`, set `LV_COLOR_FORMAT_RGB565`, and flush with `ext.display.drawRgb565()`
+4. Feed the tick with `lv_tick_set_cb([] { return millis(); })` and call `lv_timer_handler()` from `loop()`
+
+See `examples/08_LVGL` for a complete example. A 240x60 line buffer (about 29 KB) is a good starting point at 27 MHz SPI.
 
 ## Notes
 

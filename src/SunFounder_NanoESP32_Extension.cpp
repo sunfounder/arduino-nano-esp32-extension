@@ -4,10 +4,10 @@
 #include "sdmmc_cmd.h"
 #include "esp_vfs_fat.h"
 
-/* ---------------- 屏幕 ---------------- */
+/* ---------------- Display ---------------- */
 
 void SNE_Display::setRotation(uint8_t r) {
-  // 本屏为 BGR 排布：MADCTL 用标准表，不带 RGB 位（bit3=0）
+  // BGR panel: use the standard MADCTL table without the RGB bit
   static const uint8_t madctlTab[4] = {0x00, 0x60, 0xC0, 0xA0};
   Adafruit_ST7789::setRotation(r & 3);
   uint8_t madctl = madctlTab[r & 3];
@@ -56,8 +56,8 @@ bool SNE_Display::drawJpegFit(const uint8_t *jpeg, size_t len, int16_t x, int16_
   }
 
   static uint16_t *dst = nullptr;
-  const uint32_t need = dw * dh;
   static size_t dstCap = 0;
+  const uint32_t need = dw * dh;
   if (!dst || need > dstCap) {
     if (dst) free(dst);
     dst = (uint16_t *)ps_malloc(need * 2);
@@ -73,6 +73,7 @@ bool SNE_Display::drawJpegFit(const uint8_t *jpeg, size_t len, int16_t x, int16_
   sfJpegFree(buf);
   return true;
 }
+
 bool SNE_Display::drawFrame(camera_fb_t *fb, int16_t ox, int16_t oy, uint16_t rot) {
   if (!fb || !fb->buf || fb->len == 0) return false;
   if (fb->format == PIXFORMAT_JPEG) return drawJpeg(fb->buf, fb->len, ox, oy);
@@ -87,7 +88,7 @@ bool SNE_Display::drawFrame(camera_fb_t *fb, int16_t ox, int16_t oy, uint16_t ro
   if (!rgb) return false;
 
   const bool swap = (rot == 90 || rot == 270);
-  const int rw = swap ? SH : SW;    // 旋转后的图像尺寸
+  const int rw = swap ? SH : SW;
   const int rh = swap ? SW : SH;
   const float k = (rw * H <= rh * W) ? (float)H / rh : (float)W / rw;
   const int dw = (int)(rw * k), dh = (int)(rh * k);
@@ -101,10 +102,11 @@ bool SNE_Display::drawFrame(camera_fb_t *fb, int16_t ox, int16_t oy, uint16_t ro
     for (int dx = 0; dx < dw; dx++) {
       int ex = (int)(dx / k);
       int sx, sy;
-      if (rot == 90)      { sx = SW - 1 - ey; sy = ex; }        // 逆时针 90
-      else if (rot == 270) { sx = ey; sy = SH - 1 - ex; }       // 顺时针 90
-      else if (rot == 180) { sx = SW - 1 - ex; sy = SH - 1 - ey; } // 180
-      else                 { sx = ex; sy = ey; }      if (sx < 0) sx = 0; if (sx >= SW) sx = SW - 1;
+      if (rot == 90)       { sx = SW - 1 - ey; sy = ex; }             // 90 deg CCW
+      else if (rot == 270) { sx = ey; sy = SH - 1 - ex; }             // 90 deg CW
+      else if (rot == 180) { sx = SW - 1 - ex; sy = SH - 1 - ey; }    // 180 deg
+      else                 { sx = ex; sy = ey; }
+      if (sx < 0) sx = 0; if (sx >= SW) sx = SW - 1;
       if (sy < 0) sy = 0; if (sy >= SH) sy = SH - 1;
       const uint8_t *p4 = src + (size_t)sy * SW * 2 + (sx / 2) * 4;
       int Y = (sx & 1) ? p4[2] : p4[0];
@@ -121,7 +123,8 @@ bool SNE_Display::drawFrame(camera_fb_t *fb, int16_t ox, int16_t oy, uint16_t ro
   drawRgb565(rgb, W, H, ox, oy);
   return true;
 }
-/* ---------------- JPEG 解码（esp_new_jpeg） ---------------- */
+
+/* ---------------- JPEG decode (esp_new_jpeg) ---------------- */
 
 bool sfJpegDecodeRgb565(const uint8_t *jpeg, size_t len, uint8_t **outBuf, int *outW, int *outH, int *outLen) {
   if (!jpeg || len == 0 || !outBuf) return false;
@@ -178,7 +181,7 @@ void sfJpegFree(uint8_t *buf) {
   if (buf) jpeg_free_align(buf);
 }
 
-/* ---------------- 摄像头 ---------------- */
+/* ---------------- Camera ---------------- */
 
 bool SNE_Camera::begin(pixformat_t fmt, framesize_t size, int fbCount) {
   if (_ready) {
@@ -188,8 +191,8 @@ bool SNE_Camera::begin(pixformat_t fmt, framesize_t size, int fbCount) {
   camera_config_t cfg = {};
   cfg.ledc_channel = LEDC_CHANNEL_0;
   cfg.ledc_timer = LEDC_TIMER_0;
-  cfg.pin_pwdn = -1;
-  cfg.pin_reset = -1;
+  cfg.pin_pwdn = SNE_CAM_PWDN;
+  cfg.pin_reset = SNE_CAM_RESET;
   cfg.pin_xclk = SNE_CAM_XCLK;
   cfg.pin_sccb_sda = SNE_CAM_SIOD;
   cfg.pin_sccb_scl = SNE_CAM_SIOC;
@@ -219,35 +222,15 @@ bool SNE_Camera::begin(pixformat_t fmt, framesize_t size, int fbCount) {
     return true;
   }
 
-  // 回退：GC2145 不支持 JPEG，自动改用 YUV422 + VGA + 双缓冲
+  // Fallback: GC2145 has no JPEG engine, retry with YUV422 + VGA
   esp_camera_deinit();
   delay(50);
-  camera_config_t fb = {};
-  fb.ledc_channel = LEDC_CHANNEL_0;
-  fb.ledc_timer = LEDC_TIMER_0;
-  fb.pin_pwdn = SNE_CAM_PWDN;
-  fb.pin_reset = SNE_CAM_RESET;
-  fb.pin_xclk = SNE_CAM_XCLK;
-  fb.pin_sccb_sda = SNE_CAM_SIOD;
-  fb.pin_sccb_scl = SNE_CAM_SIOC;
-  fb.pin_d0 = SNE_CAM_D0;
-  fb.pin_d1 = SNE_CAM_D1;
-  fb.pin_d2 = SNE_CAM_D2;
-  fb.pin_d3 = SNE_CAM_D3;
-  fb.pin_d4 = SNE_CAM_D4;
-  fb.pin_d5 = SNE_CAM_D5;
-  fb.pin_d6 = SNE_CAM_D6;
-  fb.pin_d7 = SNE_CAM_D7;
-  fb.pin_pclk = SNE_CAM_PCLK;
-  fb.pin_vsync = SNE_CAM_VSYNC;
-  fb.pin_href = SNE_CAM_HREF;
-  fb.xclk_freq_hz = 20000000;
-  fb.pixel_format = PIXFORMAT_YUV422;
-  fb.frame_size = FRAMESIZE_VGA;
-  fb.fb_count = 2;
-  fb.fb_location = CAMERA_FB_IN_PSRAM;
-  fb.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
-  _err = (int)esp_camera_init(&fb);
+  cfg.pixel_format = PIXFORMAT_YUV422;
+  cfg.frame_size = FRAMESIZE_VGA;
+  cfg.fb_count = 1;
+  cfg.fb_location = CAMERA_FB_IN_PSRAM;
+  cfg.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
+  _err = (int)esp_camera_init(&cfg);
   _ready = (_err == ESP_OK);
   if (_ready) {
     _fmt = PIXFORMAT_YUV422;
@@ -265,7 +248,6 @@ void SNE_Camera::release(camera_fb_t *fb) {
   if (fb) esp_camera_fb_return(fb);
 }
 
-
 uint8_t *SNE_Camera::captureJpeg(size_t *outLen, uint8_t quality, uint16_t rotateDeg) {
   if (outLen) *outLen = 0;
   camera_fb_t *fb = capture();
@@ -282,7 +264,7 @@ uint8_t *SNE_Camera::captureJpeg(size_t *outLen, uint8_t quality, uint16_t rotat
     const int outCap = 2 * 1024 * 1024;
     uint8_t *out = (uint8_t *)malloc(outCap);
     if (out) {
-      // 直接用 YUYV(YCbYCr) 输入，省掉 RGB565 转换缓冲
+      // Feed YUYV (YCbYCr) straight to the encoder, no RGB565 conversion buffer
       const uint8_t *in = fb->buf;
       uint8_t *aligned = nullptr;
       if (((uintptr_t)in) & 15) {
@@ -315,7 +297,8 @@ uint8_t *SNE_Camera::captureJpeg(size_t *outLen, uint8_t quality, uint16_t rotat
   if (outLen) *outLen = jlen;
   return jpg;
 }
-/* ---------------- SD 卡 ---------------- */
+
+/* ---------------- microSD ---------------- */
 
 static sdmmc_card_t *s_card = nullptr;
 

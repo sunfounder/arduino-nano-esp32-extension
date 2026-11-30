@@ -1,5 +1,4 @@
-// 06 摄像头 HTTP 图传：连 WiFi 后浏览器打开 http://<板子IP>/ 看实时画面（MJPEG）
-// 改下面的 WiFi 名称/密码；串口会打印分配到的 IP
+// 06 WiFi MJPEG stream: set SSID/password, open http://<board-ip>/ in a browser
 #include <WiFi.h>
 #include <WebServer.h>
 #include <SunFounder_NanoESP32_Extension.h>
@@ -30,13 +29,13 @@ void handleStream() {
   client.print("\r\n\r\n");
 
   while (client.connected()) {
-    size_t jlen = 0;
-    uint8_t *jpg = ext.camera.captureJpeg(&jlen, 60, false);  // YUV422 -> JPEG（QVGA，不做高分辨率切换）
+    size_t len = 0;
+    uint8_t *jpg = ext.camera.captureJpeg(&len, 60);
     if (!jpg) { delay(20); continue; }
     client.printf("\r\n--%s\r\n", BOUNDARY);
     client.print("Content-Type: image/jpeg\r\n");
-    client.printf("Content-Length: %u\r\n\r\n", (unsigned)jlen);
-    client.write(jpg, jlen);
+    client.printf("Content-Length: %u\r\n\r\n", (unsigned)len);
+    client.write(jpg, len);
     free(jpg);
   }
 }
@@ -44,7 +43,7 @@ void handleStream() {
 void setup() {
   Serial.begin(115200);
 
-  // QVGA 抓帧，帧率优先
+  // QVGA keeps the frame rate up
   if (!ext.camera.begin(PIXFORMAT_YUV422, FRAMESIZE_QVGA, 2)) {
     Serial.printf("camera init failed: %d\n", ext.camera.lastError());
     return;

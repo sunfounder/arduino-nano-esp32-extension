@@ -1,4 +1,4 @@
-// 04 从 SD 卡显示图片：读 /sdcard/photo.jpg → JPEG 解码 → 上屏
+// 04 Show a JPEG from the SD card
 #include <SunFounder_NanoESP32_Extension.h>
 
 SNE_Ext ext;
@@ -10,11 +10,13 @@ bool showJpegFile(const char *path) {
   long len = ftell(f);
   fseek(f, 0, SEEK_SET);
   if (len <= 0) { ext.sd.close(f); return false; }
+
   uint8_t *jpeg = (uint8_t *)ps_malloc(len);
   if (!jpeg) { ext.sd.close(f); return false; }
   size_t rd = fread(jpeg, 1, len, f);
   ext.sd.close(f);
-  bool ok = (rd == (size_t)len) && ext.display.drawJpeg(jpeg, len);
+
+  bool ok = (rd == (size_t)len) && ext.display.drawJpegFit(jpeg, len);
   free(jpeg);
   return ok;
 }
@@ -30,4 +32,6 @@ void setup() {
   }
 }
 
-void loop() { delay(1000); }
+void loop() {
+  delay(1000);
+}

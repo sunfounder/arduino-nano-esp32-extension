@@ -1,50 +1,49 @@
 /*
- * SunFounder Nano ESP32 Extension —— 一体化 Arduino 库
- * 一块板搞定：2.4 寸 TFT 屏（ST7789）+ 摄像头（OV2640/OV3660/GC2145）+ microSD（SDMMC 1-bit）
- * 内含 esp_new_jpeg（Espressif，MIT）用于 JPEG 解码
+ * SunFounder Nano ESP32 Extension - all-in-one Arduino library
+ * One board: 2.4 inch ST7789 TFT + camera (GC2145 on this kit, OV2640/OV3660 compatible)
+ * + microSD in SDMMC 1-bit mode. JPEG encode/decode uses esp_new_jpeg (Espressif, MIT).
  *
- * 用法：
+ * Usage:
  *   SNE_Ext ext;
- *   ext.display.begin();   // 初始化屏幕
- *   ext.camera.begin();    // 初始化摄像头（默认 QVGA JPEG）
- *   ext.sd.begin();        // 初始化 SD 卡（SDMMC 1-bit）
- *   ext.display.print("Hello");   // display 就是 Adafruit_ST7789，GFX 函数都能用
+ *   ext.display.begin();   // display
+ *   ext.camera.begin();    // camera (YUV422, VGA by default)
+ *   ext.sd.begin();        // microSD
+ *   ext.display.print("Hello");   // display is an Adafruit_ST7789, all GFX calls work
  *
- * 注意：Arduino IDE 开发板选 Arduino Nano ESP32，Pin Numbering = By Arduino pin
- * 作者：SunFounder / MIT License（内置 esp_new_jpeg 版权归 Espressif，见 third_party）
+ * Board: Arduino Nano ESP32, Pin Numbering = By Arduino pin
+ * Author: SunFounder / MIT License
  */
 #ifndef SUNFOUNDER_NANOESP32_EXTENSION_H
 #define SUNFOUNDER_NANOESP32_EXTENSION_H
 
 #include <Arduino.h>
 #include <SPI.h>
-#include <SD_MMC.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7789.h>
 #include "esp_camera.h"
 #include "esp_jpeg_dec.h"
 #include "esp_jpeg_enc.h"
 
-/* ---------------- 引脚定义（已按实物校准） ---------------- */
-// 注意：TFT 用 Arduino 引脚号（Adafruit/SPI 会做重映射）；摄像头和 SD 由 ESP-IDF 驱动直接吃 GPIO 号，必须写 GPIO。
-#define SNE_TFT_CS          D13        // Arduino 引脚 13
-#define SNE_TFT_DC          A0         // 17
-#define SNE_TFT_SCK         A1         // 18
+/* ---------------- Pin map (calibrated on the real board) ---------------- */
+// TFT uses Arduino pin numbers (Adafruit/SPI remap them); camera and SD use raw GPIO numbers.
+#define SNE_TFT_CS          D13        // Arduino pin 13
+#define SNE_TFT_DC          A0
+#define SNE_TFT_SCK         A1
 #define SNE_TFT_MOSI        14         // B0 = GPIO46
 #define SNE_TFT_RST         -1
 #define SNE_TFT_WIDTH       240
 #define SNE_TFT_HEIGHT      320
-#define SNE_TFT_SPEED       27000000UL   // 27MHz：40MHz 下部分屏会出现右边缘丢数据/花条
-#define SNE_TFT_ROTATION    0            // 默认屏幕方向：0/1/2/3（本套件装配方向用 0）
+#define SNE_TFT_SPEED       27000000UL   // 27 MHz: 40 MHz caused corrupted columns on some panels
+#define SNE_TFT_ROTATION    0            // default orientation: 0/1/2/3
 #define SNE_TFT_INVERT      true
 #define SNE_TFT_MADCTL_VAL  0xA0
 
-// SD 卡（SDMMC 1-bit）：GPIO 号
+// microSD (SDMMC 1-bit): GPIO numbers
 #define SNE_SD_CLK          4          // A3
 #define SNE_SD_CMD          11         // A4
 #define SNE_SD_D0           3          // A2
 
-// 摄像头（24P FFC）：GPIO 号
+// Camera (24-pin FFC): GPIO numbers
 #define SNE_CAM_PWDN        -1
 #define SNE_CAM_RESET       -1
 #define SNE_CAM_XCLK        10         // D7
@@ -62,44 +61,42 @@
 #define SNE_CAM_D6          17         // D8
 #define SNE_CAM_D7          9          // D6
 
-#define SNE_QWIIC_SDA       5          // D2（GPIO5）
-#define SNE_QWIIC_SCL       6          // D3（GPIO6）
-#define SNE_BUTTON_BOOT     15         // B1 = GPIO0（Arduino 引脚 15）
+#define SNE_QWIIC_SDA       5          // D2
+#define SNE_QWIIC_SCL       6          // D3
+#define SNE_BUTTON_BOOT     15         // B1 = GPIO0
 
-/* ---------------- 屏幕 ---------------- */
+/* ---------------- Display ---------------- */
 class SNE_Display : public Adafruit_ST7789 {
  public:
   SNE_Display() : Adafruit_ST7789(&bus(), SNE_TFT_CS, SNE_TFT_DC, SNE_TFT_RST) {}
-  // 专用 FSPI 实例（不要用全局 SPI：Nano ESP32 上实测会点不亮）
+  // Dedicated FSPI instance (the global SPI instance does not drive this panel)
   static SPIClass &bus() {
     static SPIClass instance(FSPI);
     return instance;
   }
-  // 初始化屏幕：SPI 引脚、ST7789、10MHz、横屏、反色、MADCTL=0xA0
-  // rotation: 0/1/2/3，默认用库内标定值
+  // rotation: 0/1/2/3, defaults to the calibrated value
   bool begin(uint8_t rotation = SNE_TFT_ROTATION);
-  // 屏幕方向：0=0°, 1=90°, 2=180°, 3=270°（物理旋转屏幕后调这个）
-  void setRotation(uint8_t r);   // 同时写入对应的 MADCTL（本屏为 BGR 排布）
-  // 把一段 JPEG 解码成 RGB565 并画到屏上（左上角起，整幅）
+  // Rotation and matching MADCTL (this panel is BGR)
+  void setRotation(uint8_t r);
+  // Decode a JPEG and draw it at (x, y)
   bool drawJpeg(const uint8_t *jpeg, size_t len, int16_t x = 0, int16_t y = 0);
-  // 直接显示一帧摄像头画面（自动识别 JPEG / YUV422，后者会转 RGB565）
-  // rot: 0=原样, 90=逆时针90°, 270=顺时针90°（只转图像，文字不转）
+  // Draw one camera frame (JPEG or YUV422, the latter is converted to RGB565)
+  // rot: 0 = none, 90 = 90 deg counter-clockwise, 270 = 90 deg clockwise (image only)
   bool drawFrame(camera_fb_t *fb, int16_t x = 0, int16_t y = 0, uint16_t rot = 0);
-  // 解码 JPEG 并按屏幕宽度缩放显示（保持比例，居中区域）
+  // Decode a JPEG and scale it into the screen (keeps aspect ratio)
   bool drawJpegFit(const uint8_t *jpeg, size_t len, int16_t x = 0, int16_t y = 0, uint16_t maxW = 0, uint16_t maxH = 0);
-  // 画 RGB565 缓冲区（宽高由参数给出）
+  // Draw an RGB565 buffer
   void drawRgb565(const uint16_t *buf, int16_t w, int16_t h, int16_t x = 0, int16_t y = 0);
 };
 
-/* ---------------- 摄像头 ---------------- */
+/* ---------------- Camera ---------------- */
 class SNE_Camera {
  public:
-  // 初始化（默认 QVGA + JPEG）；失败返回 false，可用 lastError() 看错误码
-  // 默认 YUV422 + VGA（GC2145/OV3660 通用）；需要 JPEG 时显式传 PIXFORMAT_JPEG
+  // Default: YUV422 + VGA. Pass PIXFORMAT_JPEG explicitly for JPEG sensors.
   bool begin(pixformat_t fmt = PIXFORMAT_YUV422, framesize_t size = FRAMESIZE_VGA, int fbCount = 1);
-  camera_fb_t *capture();                 // 取一帧（用完要 release）
-  // 取一帧并输出 JPEG 字节（YUV422 会自动编码；返回的缓冲用 free() 释放；失败返回 nullptr）
-  // 拍一张高分辨率照片并编码为 JPEG（会临时切到 UXGA，拍完恢复预览分辨率）
+  camera_fb_t *capture();                 // grab one frame (call release when done)
+  // Grab one frame and return JPEG bytes (YUV422 is encoded on the fly; free() the buffer)
+  // rotateDeg: 0/90/180/270, applied by the encoder
   uint8_t *captureJpeg(size_t *outLen, uint8_t quality = 60, uint16_t rotateDeg = 0);
   void release(camera_fb_t *fb);
   bool ready() const { return _ready; }
@@ -114,10 +111,10 @@ class SNE_Camera {
   framesize_t _size = FRAMESIZE_QVGA;
 };
 
-/* ---------------- SD 卡 ---------------- */
+/* ---------------- microSD ---------------- */
 class SNE_SD {
  public:
-  // SDMMC 1-bit 挂载（ESP-IDF 原生挂载，带内部上拉；Arduino SD_MMC 缺少该标志）
+  // SDMMC 1-bit mount via ESP-IDF (with internal pull-ups; Arduino SD_MMC lacks that flag)
   bool begin();
   bool ready() const { return _ready; }
   bool formatOnFail(bool enable) { _format = enable; return _format; }
@@ -130,7 +127,7 @@ class SNE_SD {
   bool _format = false;
 };
 
-/* ---------------- 整套 ---------------- */
+/* ---------------- All-in-one ---------------- */
 class SNE_Ext {
  public:
   SNE_Display display;
@@ -138,7 +135,7 @@ class SNE_Ext {
   SNE_SD sd;
 };
 
-// JPEG 工具：解码到 16 字节对齐的 RGB565 缓冲（调用方用 freeJpegBuffer 释放）
+// JPEG helpers: decode into a 16-byte aligned RGB565 buffer (free with sfJpegFree)
 bool sfJpegDecodeRgb565(const uint8_t *jpeg, size_t len, uint8_t **outBuf, int *outW, int *outH, int *outLen);
 void sfJpegFree(uint8_t *buf);
 
