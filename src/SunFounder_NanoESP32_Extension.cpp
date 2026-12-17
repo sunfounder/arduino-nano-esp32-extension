@@ -1,5 +1,6 @@
 #include "SunFounder_NanoESP32_Extension.h"
 #include <esp32-hal-psram.h>
+#include "driver/ledc.h"
 #include "driver/sdmmc_host.h"
 #include "sdmmc_cmd.h"
 #include "esp_vfs_fat.h"
@@ -16,10 +17,12 @@ void SNE_Display::setRotation(uint8_t r) {
 
 bool SNE_Display::begin(uint8_t rotation) {
   bus().begin(SNE_TFT_SCK, -1, SNE_TFT_MOSI, SNE_TFT_CS);
-  init(SNE_TFT_WIDTH, SNE_TFT_HEIGHT);
+  init(SNE_TFT_WIDTH, SNE_TFT_HEIGHT);   // includes its own SWRESET + 120 ms wait
   setSPISpeed(SNE_TFT_SPEED);
   invertDisplay(SNE_TFT_INVERT);
   setRotation(rotation);
+  fillScreen(ST77XX_BLACK);      // start from a clean black screen
+  logClear();                     // terminal log starts at the top again
   return true;
 }
 
@@ -74,7 +77,7 @@ bool SNE_Display::drawJpegFit(const uint8_t *jpeg, size_t len, int16_t x, int16_
   return true;
 }
 
-bool SNE_Display::drawFrame(camera_fb_t *fb, int16_t ox, int16_t oy, uint16_t rot) {
+bool SNE_Display::drawFrame(camera_fb_t *fb, int16_t ox, int16_t oy, uint16_t rot, uint8_t flip) {
   if (!fb || !fb->buf || fb->len == 0) return false;
   if (fb->format == PIXFORMAT_JPEG) return drawJpeg(fb->buf, fb->len, ox, oy);
   if (fb->format != PIXFORMAT_YUV422) return false;
@@ -97,10 +100,12 @@ bool SNE_Display::drawFrame(camera_fb_t *fb, int16_t ox, int16_t oy, uint16_t ro
   const uint8_t *src = fb->buf;
 
   for (int dy = 0; dy < dh; dy++) {
-    int ey = (int)(dy / k);
     uint16_t *drow = rgb + (size_t)(y0 + dy) * W + x0;
     for (int dx = 0; dx < dw; dx++) {
       int ex = (int)(dx / k);
+      int ey = (int)(dy / k);
+      if (flip & 1) ex = rw - 1 - ex;    // mirror horizontally
+      if (flip & 2) ey = rh - 1 - ey;    // mirror vertically
       int sx, sy;
       if (rot == 90)       { sx = SW - 1 - ey; sy = ex; }             // 90 deg CCW
       else if (rot == 270) { sx = ey; sy = SH - 1 - ex; }             // 90 deg CW
@@ -181,13 +186,131 @@ void sfJpegFree(uint8_t *buf) {
   if (buf) jpeg_free_align(buf);
 }
 
+void SNE_Display::toast(const char *msg, uint16_t color, uint16_t hold_ms, bool clearAfter) {
+  if (!msg) return;
+  const int w = width(), h = height();
+  const uint8_t sz = 2;
+  int tw = (int)strlen(msg) * 6 * sz;
+  int bw = tw + 16;  if (bw > w) bw = w;
+  int bh = 8 * sz + 10;
+  int x = (w - bw) / 2, y = h - bh - 10;
+  fillRect(x, y, bw, bh, ST77XX_BLACK);
+  drawRect(x, y, bw, bh, color);
+  drawRect(x + 1, y + 1, bw - 2, bh - 2, color);
+  setTextColor(color);
+  setTextSize(sz);
+  setCursor(x + 8, y + 5);
+  print(msg);
+  if (hold_ms) delay(hold_ms);
+  if (clearAfter) fillRect(x, y, bw, bh, ST77XX_BLACK);
+}
+
+void SNE_Display::toastf(const char *fmt, ...) {
+  char buf[96];
+  va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
+  toast(buf);
+}
+
+// ---- terminal-style log: lines scroll up when the screen is full ----
+
+void SNE_Display::logClear() {
+  _logCount = 0;
+  fillScreen(ST77XX_BLACK);
+}
+
+void SNE_Display::logRedraw() {
+  fillScreen(ST77XX_BLACK);
+  setTextSize(2);
+  for (uint8_t i = 0; i < _logCount; i++) {
+    setTextColor(_logColor[i]);
+    setCursor(4, i * 20 + 2);
+    print(_logText[i]);
+  }
+}
+
+void SNE_Display::logLine(const char *msg, uint16_t color) {
+  if (!msg) return;
+  if (_logCount == SNE_LOG_LINES) {        // full: drop the oldest line, shift the rest up
+    memmove(_logText[0], _logText[1], sizeof(_logText[0]) * (SNE_LOG_LINES - 1));
+    memmove(_logColor, _logColor + 1, sizeof(uint16_t) * (SNE_LOG_LINES - 1));
+    _logCount--;
+  }
+  strncpy(_logText[_logCount], msg, SNE_LOG_COLS - 1);
+  _logText[_logCount][SNE_LOG_COLS - 1] = 0;
+  _logColor[_logCount] = color;
+  _logCount++;
+  logRedraw();                             // redraw all kept lines (flicker-free enough at log rates)
+}
+
+void SNE_Display::logf(const char *fmt, ...) {
+  char buf[96];
+  va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
+  logLine(buf);
+}
+
 /* ---------------- Camera ---------------- */
 
-bool SNE_Camera::begin(pixformat_t fmt, framesize_t size, int fbCount) {
-  if (_ready) {
-    esp_camera_deinit();
-    _ready = false;
+
+// ---- GC2145 software reset over SCCB (bit-banged) ----
+// Register 0xfe bit 7 is the sensor's software reset (Espressif esp_cam_sensor gc2145.c).
+// Only works while the sensor answers: it is a long shot after "err 261", but harmless.
+static void camSccbByte(uint8_t b) {
+  for (int i = 7; i >= 0; i--) {
+    digitalWrite(SNE_CAM_SIOD, (b >> i) & 1 ? HIGH : LOW);
+    delayMicroseconds(4);
+    digitalWrite(SNE_CAM_SIOC, HIGH);
+    delayMicroseconds(4);
+    digitalWrite(SNE_CAM_SIOC, LOW);
+    delayMicroseconds(4);
   }
+  digitalWrite(SNE_CAM_SIOD, HIGH);   // 9th clock = ACK slot; SCCB does not care about its level
+  delayMicroseconds(4);
+  digitalWrite(SNE_CAM_SIOC, HIGH);
+  delayMicroseconds(4);
+  digitalWrite(SNE_CAM_SIOC, LOW);
+  delayMicroseconds(4);
+}
+
+static void camSccbWrite(uint8_t addr7, uint8_t reg, uint8_t val) {
+  digitalWrite(SNE_CAM_SIOD, HIGH); digitalWrite(SNE_CAM_SIOC, HIGH); delayMicroseconds(4);   // start
+  digitalWrite(SNE_CAM_SIOD, LOW); delayMicroseconds(4); digitalWrite(SNE_CAM_SIOC, LOW); delayMicroseconds(4);
+  camSccbByte(addr7 << 1);             // device address + write bit (GC2145 = 0x3C -> 0x78)
+  camSccbByte(reg);
+  camSccbByte(val);
+  digitalWrite(SNE_CAM_SIOD, LOW); delayMicroseconds(4);      // stop
+  digitalWrite(SNE_CAM_SIOC, HIGH); delayMicroseconds(4);
+  digitalWrite(SNE_CAM_SIOD, HIGH); delayMicroseconds(4);
+}
+
+static void camXclkOn() {                       // give the sensor its 20 MHz clock while we talk to it
+  ledc_timer_config_t t = {};
+  t.speed_mode = LEDC_LOW_SPEED_MODE; t.duty_resolution = LEDC_TIMER_1_BIT;
+  t.timer_num = LEDC_TIMER_0; t.freq_hz = SNE_CAM_XCLK_HZ; t.clk_cfg = LEDC_AUTO_CLK;
+  ledc_timer_config(&t);
+  ledc_channel_config_t ch = {};
+  ch.gpio_num = SNE_CAM_XCLK; ch.speed_mode = LEDC_LOW_SPEED_MODE; ch.channel = LEDC_CHANNEL_0;
+  ch.timer_sel = LEDC_TIMER_0; ch.intr_type = LEDC_INTR_DISABLE; ch.duty = 1; ch.hpoint = 0;
+  ledc_channel_config(&ch);
+}
+
+static void camSoftReset() {
+  camXclkOn();
+  delay(5);
+  pinMode(SNE_CAM_SIOD, OUTPUT_OPEN_DRAIN);
+  pinMode(SNE_CAM_SIOC, OUTPUT_OPEN_DRAIN);
+  digitalWrite(SNE_CAM_SIOD, HIGH); digitalWrite(SNE_CAM_SIOC, HIGH); delayMicroseconds(10);
+  camSccbWrite(0x3C, 0xFE, 0x00);      // page 0
+  camSccbWrite(0x3C, 0xFE, 0x80);      // bit 7 = software reset
+  delay(10);                            // datasheet: 5 ms
+  camSccbWrite(0x3C, 0xFE, 0x00);      // page 0 again
+  ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);
+}
+
+bool SNE_Camera::begin(pixformat_t fmt, framesize_t size, int fbCount, bool force) {
+  // Contract: same fmt/size does not re-init; it reports whether frames really arrive.
+  if (_ready && !force && _fmt == fmt && _size == size) return alive();
+  if (_ready) { end(); delay(50); }      // no PWDN/RESET on this board: quiet time before rebuild
+
   camera_config_t cfg = {};
   cfg.ledc_channel = LEDC_CHANNEL_0;
   cfg.ledc_timer = LEDC_TIMER_0;
@@ -207,36 +330,52 @@ bool SNE_Camera::begin(pixformat_t fmt, framesize_t size, int fbCount) {
   cfg.pin_pclk = SNE_CAM_PCLK;
   cfg.pin_vsync = SNE_CAM_VSYNC;
   cfg.pin_href = SNE_CAM_HREF;
-  cfg.xclk_freq_hz = 20000000;
+  cfg.xclk_freq_hz = SNE_CAM_XCLK_HZ;
   cfg.pixel_format = fmt;
   cfg.frame_size = size;
   cfg.jpeg_quality = 12;
   cfg.fb_count = fbCount;
   cfg.fb_location = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
   cfg.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
-  _fmt = fmt;
-  _size = size;
+
+  _fellBack = false;
   _err = (int)esp_camera_init(&cfg);
   if (_err == ESP_OK) {
+    _fmt = fmt;
+    _size = size;
     _ready = true;
     return true;
   }
 
-  // Fallback: GC2145 has no JPEG engine, retry with YUV422 + VGA
+  // Failed: try a GC2145 software reset (reg 0xfe bit 7) and retry the requested setting once.
+  esp_camera_deinit();
+  camSoftReset();
+  delay(50);
+  _err = (int)esp_camera_init(&cfg);
+  if (_err == ESP_OK) { _fmt = fmt; _size = size; _ready = true; return true; }
+
+  // Fallback: GC2145 has no JPEG engine - retry with YUV422 + VGA.
   esp_camera_deinit();
   delay(50);
   cfg.pixel_format = PIXFORMAT_YUV422;
   cfg.frame_size = FRAMESIZE_VGA;
   cfg.fb_count = 1;
-  cfg.fb_location = CAMERA_FB_IN_PSRAM;
-  cfg.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
   _err = (int)esp_camera_init(&cfg);
   _ready = (_err == ESP_OK);
+  _fellBack = _ready;            // fallback used: format()/frameSize() show the real mode
   if (_ready) {
     _fmt = PIXFORMAT_YUV422;
     _size = FRAMESIZE_VGA;
   }
   return _ready;
+}
+
+bool SNE_Camera::alive() {
+  if (!_ready) return false;
+  camera_fb_t *fb = esp_camera_fb_get();      // really grab a frame; _ready alone can lie
+  if (!fb) return false;
+  esp_camera_fb_return(fb);
+  return true;
 }
 
 camera_fb_t *SNE_Camera::capture() {
@@ -246,6 +385,12 @@ camera_fb_t *SNE_Camera::capture() {
 
 void SNE_Camera::release(camera_fb_t *fb) {
   if (fb) esp_camera_fb_return(fb);
+}
+
+void SNE_Camera::end() {
+  if (!_ready) return;
+  esp_camera_deinit();
+  _ready = false;
 }
 
 uint8_t *SNE_Camera::captureJpeg(size_t *outLen, uint8_t quality, uint16_t rotateDeg) {
@@ -300,33 +445,76 @@ uint8_t *SNE_Camera::captureJpeg(size_t *outLen, uint8_t quality, uint16_t rotat
 
 /* ---------------- microSD ---------------- */
 
-static sdmmc_card_t *s_card = nullptr;
+static SNE_SD *s_owner = nullptr;   // /sdcard is process-wide; remember the current owner
 
 bool SNE_SD::begin() {
-  if (_ready) return true;
-  const uint32_t freqs[] = {400, 4000, 10000};
+  return begin(Config());
+}
+
+bool SNE_SD::begin(const Config &cfg) {
+  // Compatibility: 1.0.x code used begin() as "re-read the card".
+  // Mounted + card healthy -> succeed immediately (does not disturb open files).
+  // Mounted but card unhealthy (swap / removal) -> re-mount.
+  if (_mounted) {
+    if (_card && sdmmc_get_status(_card) == ESP_OK) return true;
+    end();
+  }
+  if (s_owner && s_owner != this) { _err = ESP_ERR_INVALID_STATE; return false; }
+  _cfg = cfg;
+  _err = ESP_FAIL;
+
+  // Probe at maxFreq, step down on failure; set the card clock explicitly after mount.
+  const uint32_t freqs[3] = {cfg.maxFreqKhz, 4000, 400};
   for (int i = 0; i < 3; i++) {
-    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
-    host.max_freq_khz = freqs[i];
-    host.flags = SDMMC_HOST_FLAG_1BIT;
-    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
-    slot.clk = (gpio_num_t)SNE_SD_CLK;
-    slot.cmd = (gpio_num_t)SNE_SD_CMD;
-    slot.d0 = (gpio_num_t)SNE_SD_D0;
-    slot.width = 1;
-    slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
-    esp_vfs_fat_sdmmc_mount_config_t mc = {};
-    mc.format_if_mount_failed = _format;
-    mc.max_files = 4;
-    esp_err_t err = esp_vfs_fat_sdmmc_mount("/sdcard", &host, &slot, &mc, &s_card);
-    if (err == ESP_OK) { _ready = true; return true; }
-    s_card = nullptr;
+    if (!tryMount(freqs[i])) continue;
+    esp_err_t clkErr = sdmmc_host_set_card_clk(1, cfg.maxFreqKhz);
+    _err = (clkErr == ESP_OK) ? 0 : (int)clkErr;   // clock failure = slower card, still mounted
+    _mounted = true;
+    s_owner = this;
+    return true;
   }
   return false;
 }
 
+bool SNE_SD::tryMount(uint32_t freqKhz) {
+  sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+  host.max_freq_khz = freqKhz;
+  host.flags = SDMMC_HOST_FLAG_1BIT;
+  sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+  slot.clk = (gpio_num_t)SNE_SD_CLK;
+  slot.cmd = (gpio_num_t)SNE_SD_CMD;
+  slot.d0 = (gpio_num_t)SNE_SD_D0;
+  slot.width = 1;
+  slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+
+  esp_vfs_fat_sdmmc_mount_config_t mc = {};
+  mc.format_if_mount_failed = _cfg.formatOnFail;   // destructive: default false
+  mc.max_files = _cfg.maxFiles;
+
+  esp_err_t err = esp_vfs_fat_sdmmc_mount("/sdcard", &host, &slot, &mc, &_card);
+  if (err != ESP_OK) {
+    _card = nullptr;
+    _err = (int)err;
+    return false;
+  }
+  return true;
+}
+
+bool SNE_SD::remount() {
+  end();
+  return begin(_cfg);
+}
+
+void SNE_SD::end() {
+  if (!_mounted) return;             // no-op when not mounted
+  esp_vfs_fat_sdmmc_unmount();
+  _card = nullptr;
+  _mounted = false;
+  if (s_owner == this) s_owner = nullptr;
+}
+
 uint64_t SNE_SD::sizeMB() {
-  if (!_ready) return 0;
+  if (!_mounted) return 0;
   FATFS *fs = nullptr;
   DWORD freeClusters = 0;
   if (f_getfree("0:", &freeClusters, &fs) == FR_OK && fs) {

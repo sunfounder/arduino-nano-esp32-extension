@@ -23,6 +23,7 @@
 #include "esp_camera.h"
 #include "esp_jpeg_dec.h"
 #include "esp_jpeg_enc.h"
+#include "sdmmc_cmd.h"   // sdmmc_card_t held by SNE_SD
 
 /* ---------------- Pin map (calibrated on the real board) ---------------- */
 // TFT uses Arduino pin numbers (Adafruit/SPI remap them); camera and SD use raw GPIO numbers.
@@ -44,6 +45,10 @@
 #define SNE_SD_D0           3          // A2
 
 // Camera (24-pin FFC): GPIO numbers
+#ifndef SNE_CAM_XCLK_HZ
+#define SNE_CAM_XCLK_HZ     20000000   // camera XCLK; define before including the header to override
+#endif
+
 #define SNE_CAM_PWDN        -1
 #define SNE_CAM_RESET       -1
 #define SNE_CAM_XCLK        10         // D7
@@ -64,6 +69,15 @@
 #define SNE_QWIIC_SDA       5          // D2
 #define SNE_QWIIC_SCL       6          // D3
 #define SNE_BUTTON_BOOT     15         // B1 = GPIO0
+#define SNE_FLIP_H          1          // drawFrame flip bit: mirror horizontally
+#define SNE_FLIP_V          2          // drawFrame flip bit: mirror vertically
+
+// Colour helpers. The panel takes 16-bit RGB565 (5 red / 6 green / 5 blue).
+//   SNE_RGB565(0xFF, 0x80, 0x00)  and  SNE_HEX565(0xFF8000)  both give 0xFC00 (orange).
+#define SNE_RGB565(r, g, b) \
+  ((uint16_t)(((((uint16_t)(r)) & 0xF8u) << 8) | ((((uint16_t)(g)) & 0xFCu) << 3) | ((((uint16_t)(b)) & 0xFFu) >> 3)))
+#define SNE_HEX565(rgb) \
+  ((uint16_t)(((((rgb) >> 16) & 0xF8u) << 8) | ((((rgb) >> 8) & 0xFCu) << 3) | (((rgb) & 0xFFu) >> 3)))
 
 /* ---------------- Display ---------------- */
 class SNE_Display : public Adafruit_ST7789 {
@@ -75,6 +89,7 @@ class SNE_Display : public Adafruit_ST7789 {
     return instance;
   }
   // rotation: 0/1/2/3, defaults to the calibrated value
+  // Turns the panel on and clears it to black (no separate fillScreen needed).
   bool begin(uint8_t rotation = SNE_TFT_ROTATION);
   // Rotation and matching MADCTL (this panel is BGR)
   void setRotation(uint8_t r);
@@ -82,30 +97,73 @@ class SNE_Display : public Adafruit_ST7789 {
   bool drawJpeg(const uint8_t *jpeg, size_t len, int16_t x = 0, int16_t y = 0);
   // Draw one camera frame (JPEG or YUV422, the latter is converted to RGB565)
   // rot: 0 = none, 90 = 90 deg counter-clockwise, 270 = 90 deg clockwise (image only)
-  bool drawFrame(camera_fb_t *fb, int16_t x = 0, int16_t y = 0, uint16_t rot = 0);
+  // flip: bit mask, SNE_FLIP_H mirrors horizontally, SNE_FLIP_V vertically (combine with |)
+  bool drawFrame(camera_fb_t *fb, int16_t x = 0, int16_t y = 0, uint16_t rot = 0, uint8_t flip = 0);
   // Decode a JPEG and scale it into the screen (keeps aspect ratio)
   bool drawJpegFit(const uint8_t *jpeg, size_t len, int16_t x = 0, int16_t y = 0, uint16_t maxW = 0, uint16_t maxH = 0);
   // Draw an RGB565 buffer
   void drawRgb565(const uint16_t *buf, int16_t w, int16_t h, int16_t x = 0, int16_t y = 0);
+
+  // One-line message near the bottom centre, e.g. an error after a failed init.
+  // Blocks for hold_ms, then paints the box black (set clearAfter=false to keep it).
+  // The box is drawn over the current content: in a preview loop the next frame redraws it.
+  // Not for ISR use; ~hold_ms + a few ms.
+  void toast(const char *msg, uint16_t color = ST77XX_WHITE, uint16_t hold_ms = 1200, bool clearAfter = true);
+  // printf-style shortcut (96-byte buffer, truncated).
+  void toastf(const char *fmt, ...);
+
+  // Terminal-style log: each call adds one line below the previous one (text size 2).
+  // Up to SNE_LOG_LINES lines are kept in memory. When the screen is full the oldest
+  // line drops off the top: the remaining lines are redrawn one row higher (scroll),
+  // so the newest line always has its predecessor visible above it.
+  // Lines are cut at SNE_LOG_COLS-1 characters (240 px / 12 px per char at size 2).
+  void logLine(const char *msg, uint16_t color = ST77XX_WHITE);
+  void logf(const char *fmt, ...);       // printf-style shortcut (96-byte buffer, truncated)
+  void logClear();                        // clear the screen and the stored lines
+
+ private:
+  static const uint8_t SNE_LOG_LINES = 16;   // 16 x 20 px = 320 px = the whole portrait screen
+  static const uint8_t SNE_LOG_COLS = 20;    // 19 characters + terminator
+  char _logText[SNE_LOG_LINES][SNE_LOG_COLS] = {};
+  uint16_t _logColor[SNE_LOG_LINES] = {};
+  uint8_t _logCount = 0;                     // how many lines are stored right now
+  void logRedraw();
 };
 
 /* ---------------- Camera ---------------- */
 class SNE_Camera {
  public:
-  // Default: YUV422 + VGA. Pass PIXFORMAT_JPEG explicitly for JPEG sensors.
-  bool begin(pixformat_t fmt = PIXFORMAT_YUV422, framesize_t size = FRAMESIZE_VGA, int fbCount = 1);
+  // Default YUV422 + VGA. Pass PIXFORMAT_JPEG for sensors with a JPEG engine.
+  // Contract:
+  //   - Idempotent: same fmt/size does not re-initialise (this board has no PWDN/RESET wired;
+  //     repeated deinit/init kills SCCB and needs a power cycle). Returns alive(), i.e.
+  //     "can really deliver a frame now", not just "was initialised".
+  //   - force = true rebuilds (end() + begin()); use it after a failure, not in a loop.
+  //   - Timing: first init ~300 ms (SCCB probe); wait 50 ms after end() before rebuilding.
+  //   - On failure lastError() returns the raw esp_err_t (261 = ESP_ERR_NOT_FOUND, no SCCB ACK).
+  bool begin(pixformat_t fmt = PIXFORMAT_YUV422, framesize_t size = FRAMESIZE_VGA,
+             int fbCount = 1, bool force = false);
+  // Grab one frame and return it: "is it really streaming now" (~30-130 ms; not for tight loops).
+  bool alive();
   camera_fb_t *capture();                 // grab one frame (call release when done)
-  // Grab one frame and return JPEG bytes (YUV422 is encoded on the fly; free() the buffer)
-  // rotateDeg: 0/90/180/270, applied by the encoder
+  // Grab one frame and return JPEG bytes (YUV422 encoded on the fly; free() when done).
+  // rotateDeg: 0/90/180/270, rotated by the encoder.
   uint8_t *captureJpeg(size_t *outLen, uint8_t quality = 60, uint16_t rotateDeg = 0);
   void release(camera_fb_t *fb);
-  bool ready() const { return _ready; }
+  // Stop streaming and release the camera. Required before an IDE upload: USB DFU times out otherwise.
+  void end();
+  bool ready() const { return _ready; }   // "was initialised"; use alive() to test usability
+  // true when begin() fell back to YUV422+VGA because the requested mode was refused
+  // (e.g. PIXFORMAT_JPEG on GC2145, which has no JPEG engine). Check format() to see
+  // what is actually running.
+  bool fellBack() const { return _fellBack; }
   int lastError() const { return _err; }
   pixformat_t format() const { return _fmt; }
   framesize_t frameSize() const { return _size; }
 
  private:
   bool _ready = false;
+  bool _fellBack = false;
   int _err = 0;
   pixformat_t _fmt = PIXFORMAT_JPEG;
   framesize_t _size = FRAMESIZE_QVGA;
@@ -114,17 +172,38 @@ class SNE_Camera {
 /* ---------------- microSD ---------------- */
 class SNE_SD {
  public:
-  // SDMMC 1-bit mount via ESP-IDF (with internal pull-ups; Arduino SD_MMC lacks that flag)
+  struct Config {
+    uint32_t maxFreqKhz   = 10000;  // card clock set after mount; probe starts here and steps down on failure
+    int      maxFiles     = 4;
+    bool     formatOnFail = false;  // destructive: opt-in only
+  };
+
+  // Contract:
+  //   - Idempotent while the mounted card is healthy: never unmounts a FS in use.
+  //     If the card stops responding (swap / removal) it re-mounts, so 1.0.x code that
+  //     used begin() as "re-read the card" keeps working. Explicit remount() is still preferred.
+  //   - Mount ~70 ms. Card clock is raised to maxFreqKhz after mount; if that fails it stays slower (still mounted).
+  //   - Failure reason in lastError() (raw esp_err_t), never swallowed.
+  //   - Limitation: the VFS mount point /sdcard is process-wide; one SNE_SD instance only.
   bool begin();
-  bool ready() const { return _ready; }
-  bool formatOnFail(bool enable) { _format = enable; return _format; }
+  bool begin(const Config &cfg);
+  bool remount();                   // end() + begin(last cfg); call after hot swap
+  void end();                       // unmounts only what this instance mounted; no-op otherwise
+  bool mounted() const { return _mounted; }
+  bool ready() const { return _mounted; }        // legacy alias of mounted()
+  int  lastError() const { return _err; }
+  const Config &config() const { return _cfg; }
+  bool formatOnFail(bool enable) { _cfg.formatOnFail = enable; return _cfg.formatOnFail; }
   uint64_t sizeMB();
   FILE *open(const char *path, const char *mode) { return fopen(path, mode); }
   void close(FILE *f) { if (f) fclose(f); }
 
  private:
-  bool _ready = false;
-  bool _format = false;
+  bool tryMount(uint32_t freqKhz);
+  bool _mounted = false;
+  int  _err = 0;
+  Config _cfg;
+  sdmmc_card_t *_card = nullptr;    // needs sdmmc_cmd.h; kept here instead of a global static
 };
 
 /* ---------------- All-in-one ---------------- */
