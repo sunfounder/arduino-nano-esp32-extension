@@ -282,7 +282,7 @@ static void camSccbWrite(uint8_t addr7, uint8_t reg, uint8_t val) {
   digitalWrite(SNE_CAM_SIOD, HIGH); delayMicroseconds(4);
 }
 
-static void camXclkOn() {                       // give the sensor its 20 MHz clock while we talk to it
+static void camXclkOn() {                       // supply XCLK while we talk to the sensor over SCCB
   ledc_timer_config_t t = {};
   t.speed_mode = LEDC_LOW_SPEED_MODE; t.duty_resolution = LEDC_TIMER_1_BIT;
   t.timer_num = LEDC_TIMER_0; t.freq_hz = SNE_CAM_XCLK_HZ; t.clk_cfg = LEDC_AUTO_CLK;

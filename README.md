@@ -101,6 +101,7 @@ See `examples/08_LVGL` for a complete example. A 240x60 line buffer (about 29 KB
 - The panel is BGR and needs inversion; the library applies the matching MADCTL per rotation.
 - SPI runs at 27 MHz; 40 MHz caused occasional corrupted columns on some panels.
 - `esp_new_jpeg` is a separate dependency (MIT). The camera driver and SDMMC/FATFS come from the ESP32 core.
+- Camera XCLK defaults to **16 MHz**. On the ESP32-S3 the esp32-camera driver selects its PSRAM direct-capture path only at exactly 16 MHz; at 20 MHz some GC2145 modules produced short frames (`EV-EOF-OVF` / `FB-SIZE`) and the error log overflowed the 4 KB `cam_task` stack, resetting the board. This default is compiled into the library `.cpp`; a `#define` in a sketch cannot change it.
 
 ## Colour helpers
 
