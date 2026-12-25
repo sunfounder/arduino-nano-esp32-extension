@@ -77,13 +77,14 @@ void setup() {
 
 ## Resolution support (GC2145 with the Arduino camera driver)
 
+At the default 20 MHz XCLK:
+
 | Resolution | Result |
 | --- | --- |
-| VGA 640x480, SVGA 800x600, SXGA 1280x1024 | Work (verified) |
-| XGA 1024x768, HD 1280x720 | **Not usable on GC2145**: XGA sets but never delivers a frame, HD fails with err 261 (SCCB no ACK) - see the test report BUG-NSP-006 |
-| UXGA 1600x1200 | Not supported by the driver (init fails) |
+| QVGA 320x240, VGA 640x480, SVGA 800x600, XGA 1024x768, HD 1280x720, SXGA 1280x1024 | Work (verified) |
+| UXGA 1600x1200 | **Not usable**: initialization returns success, then capture returns null and the board hangs until the watchdog resets it |
 
-Lower resolutions are windowed crops of the sensor, so VGA and SXGA show almost the same field of view - the difference is detail.
+Resolution settings are windowed or decimated by the sensor driver, so the field of view differs between modes. VGA is the default. At 16 MHz only VGA was clean on the test module; the other modes showed horizontal stripes or green/magenta corruption. Use the default 20 MHz.
 
 ## LVGL
 
@@ -101,7 +102,7 @@ See `examples/08_LVGL` for a complete example. A 240x60 line buffer (about 29 KB
 - The panel is BGR and needs inversion; the library applies the matching MADCTL per rotation.
 - SPI runs at 27 MHz; 40 MHz caused occasional corrupted columns on some panels.
 - `esp_new_jpeg` is a separate dependency (MIT). The camera driver and SDMMC/FATFS come from the ESP32 core.
-- Camera XCLK defaults to **16 MHz**. On the ESP32-S3 the esp32-camera driver selects its PSRAM direct-capture path only at exactly 16 MHz; at 20 MHz some GC2145 modules produced short frames (`EV-EOF-OVF` / `FB-SIZE`) and the error log overflowed the 4 KB `cam_task` stack, resetting the board. This default is compiled into the library `.cpp`; a `#define` in a sketch cannot change it.
+- Camera XCLK defaults to **20 MHz** (`SNE_CAM_XCLK_HZ`). It is compiled into the library `.cpp`; a sketch-level `#define` cannot change it. With the GC2145 module tested on 2026-12-25, 20 MHz produced clean frames from QVGA through SXGA; 16 MHz (the 1.1.1 default) produced striped or corrupted images on every tested mode except VGA. UXGA is not usable - see the resolution table above.
 
 ## Colour helpers
 

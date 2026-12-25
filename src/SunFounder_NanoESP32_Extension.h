@@ -46,10 +46,11 @@
 
 // Camera (24-pin FFC): GPIO numbers
 #ifndef SNE_CAM_XCLK_HZ
-// 16 MHz selects the ESP32-S3 camera driver's PSRAM direct-capture path. 20 MHz caused
-// short frames / cam_task stack overflows on some GC2145 modules.
+// 20 MHz: clean GC2145 frames from QVGA through SXGA on the 2026-12-25 test.
+// At 16 MHz the ESP32-S3 PSRAM direct-capture path produced striped/corrupted
+// images on non-VGA modes; UXGA hangs at 20 MHz (do not use).
 // Compiled into the library .cpp: a #define in your sketch does not change this clock.
-#define SNE_CAM_XCLK_HZ     16000000
+#define SNE_CAM_XCLK_HZ     20000000
 #endif
 
 #define SNE_CAM_PWDN        -1
