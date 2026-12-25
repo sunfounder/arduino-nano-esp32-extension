@@ -53,6 +53,10 @@
 #define SNE_CAM_XCLK_HZ     20000000
 #endif
 
+// Current GC2145 module sits 180 deg from the previous orientation. Rotation arguments are
+// relative to this module: 0 = upright (this offset is applied internally by drawFrame/captureJpeg).
+#define SNE_CAM_BASE_ROTATION 180
+
 #define SNE_CAM_PWDN        -1
 #define SNE_CAM_RESET       -1
 #define SNE_CAM_XCLK        10         // D7
@@ -100,10 +104,10 @@ class SNE_Display : public Adafruit_ST7789 {
   // Decode a JPEG and draw it at (x, y)
   bool drawJpeg(const uint8_t *jpeg, size_t len, int16_t x = 0, int16_t y = 0);
   // Draw one camera frame (JPEG or YUV422, the latter is converted to RGB565)
-  // rot: 0 = none, 90 = 90 deg counter-clockwise, 180 = 180 deg (default for the current
-  // GC2145 module), 270 = 90 deg clockwise (YUV422 image only)
-  // flip: bit mask, SNE_FLIP_H mirrors horizontally, SNE_FLIP_V vertically (combine with |)
-  bool drawFrame(camera_fb_t *fb, int16_t x = 0, int16_t y = 0, uint16_t rot = 180, uint8_t flip = 0);
+  // rot: 0 = upright/default, 90 = 90 deg counter-clockwise, 180 = 180 deg, 270 = 90 deg clockwise.
+  // Rotation is relative to the current module orientation (SNE_CAM_BASE_ROTATION is added internally).
+  // YUV422 image only. flip: SNE_FLIP_H mirrors horizontally, SNE_FLIP_V vertically (combine with |)
+  bool drawFrame(camera_fb_t *fb, int16_t x = 0, int16_t y = 0, uint16_t rot = 0, uint8_t flip = 0);
   // Decode a JPEG and scale it into the screen (keeps aspect ratio)
   bool drawJpegFit(const uint8_t *jpeg, size_t len, int16_t x = 0, int16_t y = 0, uint16_t maxW = 0, uint16_t maxH = 0);
   // Draw an RGB565 buffer
@@ -152,8 +156,8 @@ class SNE_Camera {
   bool alive();
   camera_fb_t *capture();                 // grab one frame (call release when done)
   // Grab one frame and return JPEG bytes (YUV422 encoded on the fly; free() when done).
-  // rotateDeg: 0/90/180/270; default 180 matches the default drawFrame orientation.
-  uint8_t *captureJpeg(size_t *outLen, uint8_t quality = 60, uint16_t rotateDeg = 180);
+  // rotateDeg: 0/90/180/270, relative to the current module orientation (0 = upright/default).
+  uint8_t *captureJpeg(size_t *outLen, uint8_t quality = 60, uint16_t rotateDeg = 0);
   void release(camera_fb_t *fb);
   // Stop streaming and release the camera. Required before an IDE upload: USB DFU times out otherwise.
   void end();

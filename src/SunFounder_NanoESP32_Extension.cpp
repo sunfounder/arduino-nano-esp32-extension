@@ -82,6 +82,7 @@ bool SNE_Display::drawFrame(camera_fb_t *fb, int16_t ox, int16_t oy, uint16_t ro
   if (fb->format == PIXFORMAT_JPEG) return drawJpeg(fb->buf, fb->len, ox, oy);
   if (fb->format != PIXFORMAT_YUV422) return false;
 
+  rot = (uint16_t)((rot + SNE_CAM_BASE_ROTATION) % 360u);   // API rotation is relative to the current module
   const int SW = fb->width, SH = fb->height;
   const int W = width(), H = height();
   static uint16_t *rgb = nullptr;
@@ -421,9 +422,10 @@ uint8_t *SNE_Camera::captureJpeg(size_t *outLen, uint8_t quality, uint16_t rotat
       ec.src_type = JPEG_PIXEL_FORMAT_YCbYCr;
       ec.subsampling = JPEG_SUBSAMPLE_420;
       ec.quality = quality;
-      if (rotateDeg == 90) ec.rotate = JPEG_ROTATE_90D;
-      else if (rotateDeg == 180) ec.rotate = JPEG_ROTATE_180D;
-      else if (rotateDeg == 270) ec.rotate = JPEG_ROTATE_270D;
+      const uint16_t effRotate = (uint16_t)((rotateDeg + SNE_CAM_BASE_ROTATION) % 360u);   // relative to the current module
+      if (effRotate == 90) ec.rotate = JPEG_ROTATE_90D;
+      else if (effRotate == 180) ec.rotate = JPEG_ROTATE_180D;
+      else if (effRotate == 270) ec.rotate = JPEG_ROTATE_270D;
       jpeg_enc_handle_t eh = nullptr;
       if (jpeg_enc_open(&ec, &eh) == JPEG_ERR_OK) {
         int outSize = 0;

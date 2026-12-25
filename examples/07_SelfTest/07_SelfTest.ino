@@ -71,7 +71,7 @@ void pagePhoto() {                           // page 4: capture one frame, show 
   ext.display.fillScreen(ST77XX_BLACK);   // clear the page
   title("4 photo");   // page heading
   size_t len = 0;                            // JPEG size in bytes
-  uint8_t *jpg = ext.camera.captureJpeg(&len, 60, 180);   // quality 60, rotated 180 deg
+  uint8_t *jpg = ext.camera.captureJpeg(&len, 60);   // quality 60, upright default orientation
   ext.display.setTextSize(1);   // small text
   ext.display.setCursor(6, 34);   // position under the title
   ext.display.printf("jpeg=%u bytes", (unsigned)len);   // show the JPEG size
