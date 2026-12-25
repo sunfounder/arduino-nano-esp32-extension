@@ -22,7 +22,7 @@ void overlay(const char *msg) {               // small status bar near the botto
 void savePhoto() {                            // capture one frame and write it to the card
   overlay("capture");                         // tell the user what is happening
   size_t len = 0;                             // JPEG size in bytes
-  uint8_t *jpg = ext.camera.captureJpeg(&len, 60);   // quality 60, no rotation (matches the preview)
+  uint8_t *jpg = ext.camera.captureJpeg(&len, 60);   // quality 60, default 180 deg rotation (matches the preview)
   if (!jpg) {                                 // camera did not produce a frame
     overlay("fail");   // the camera produced no frame
     delay(1200);   // let the user read the message

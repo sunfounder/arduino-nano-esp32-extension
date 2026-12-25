@@ -2,7 +2,7 @@
 
 Arduino library for the SunFounder Nano ESP32 extension board: a 2.4" ST7789 TFT, a 24-pin FFC camera (GC2145 on this kit, also works with OV2640 / OV3660) and a microSD card in SDMMC 1-bit mode. Three begin() calls and you are ready - no pin tables, no MADCTL tuning.
 
-Default configuration: **portrait 240x320 display**, **VGA 640x480 YUV422 camera**. `captureJpeg()` returns a JPEG of the camera frame - pass `rotateDeg` (0/90/180/270) if you want the file rotated the same way as the preview.
+Default configuration: **portrait 240x320 display**, **VGA 640x480 YUV422 camera**. Camera images are rotated **180° by default** to match the current GC2145 module: `drawFrame()` and `captureJpeg()` both use 180° unless you pass another rotation (0/90/180/270). Pass `0` for the unrotated sensor image.
 
 ## Install
 
@@ -35,7 +35,7 @@ void setup() {
   ext.display.print("Hello SunFounder");
   camera_fb_t *fb = ext.camera.capture();
   if (fb) {
-    ext.display.drawFrame(fb, 0, 0);   // YUV422 -> screen, auto scaled
+    ext.display.drawFrame(fb, 0, 0);   // YUV422 -> screen, auto scaled, 180 deg default orientation
     ext.camera.release(fb);
   }
 }
@@ -102,6 +102,7 @@ See `examples/08_LVGL` for a complete example. A 240x60 line buffer (about 29 KB
 - The panel is BGR and needs inversion; the library applies the matching MADCTL per rotation.
 - SPI runs at 27 MHz; 40 MHz caused occasional corrupted columns on some panels.
 - `esp_new_jpeg` is a separate dependency (MIT). The camera driver and SDMMC/FATFS come from the ESP32 core.
+- Camera images use a **180° default rotation** (`drawFrame` rot and `captureJpeg` rotateDeg) for the current GC2145 module; pass 0 to get the unrotated sensor image.
 - Camera XCLK defaults to **20 MHz** (`SNE_CAM_XCLK_HZ`). It is compiled into the library `.cpp`; a sketch-level `#define` cannot change it. With the GC2145 module tested on 2026-12-25, 20 MHz produced clean frames from QVGA through SXGA; 16 MHz (the 1.1.1 default) produced striped or corrupted images on every tested mode except VGA. UXGA is not usable - see the resolution table above.
 
 ## Colour helpers

@@ -29,7 +29,7 @@ void setup() {   // runs once when the board powers up
 // ext.camera.format(), ext.camera.frameSize();  what is really running
 // ext.camera.lastError();                    raw esp_err_t of the last begin() (261 = no answer -> power cycle)
 // size_t len = 0;
-// uint8_t *jpg = ext.camera.captureJpeg(&len, 85, 90);  JPEG bytes, quality 0-100, rotate 0/90/180/270 (free() it)
+// uint8_t *jpg = ext.camera.captureJpeg(&len, 85, 90);  JPEG bytes, quality 0-100, rotate 0/90/180/270, default 180 (free() it)
 // ext.camera.end();                          stop the camera - do this before an IDE upload
 // ext.camera.begin(PIXFORMAT_YUV422, FRAMESIZE_QVGA, 1, true);  force a rebuild (last arg true)
 
